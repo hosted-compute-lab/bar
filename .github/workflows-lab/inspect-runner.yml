@@ -1,0 +1,61 @@
+name: Inspect runner networking
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        type: string
+        required: true
+        default: ubuntu-24.04
+
+permissions: {}
+
+jobs:
+  inspect:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 10
+    steps:
+      - name: Inspect live runner
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          printf 'time=%s image=%s version=%s arch=%s run=%s host=%s\n' \
+            "$(date -u +%FT%TZ)" "${ImageOS:-unknown}" "${ImageVersion:-unknown}" \
+            "${RUNNER_ARCH:-unknown}" "${GITHUB_RUN_ID:-unknown}" "$(hostname -s)"
+          cat /etc/os-release
+          uname -r
+          if ! dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package} ${Version}\n' \
+            "linux-image-$(uname -r)"; then
+            echo 'Running kernel package not found; verify it manually' >&2
+          fi
+
+          printf 'network namespace: '; readlink /proc/self/ns/net
+          ss -ltnp
+          ip -br address
+
+          for key in net.ipv4.tcp_syncookies net.core.rps_sock_flow_entries; do
+            if ! sysctl "$key"; then
+              printf '%s unavailable in this namespace\n' "$key" >&2
+            fi
+          done
+
+          shopt -s nullglob
+          for netdev in /sys/class/net/*; do
+            name=${netdev##*/}
+            queues=("$netdev"/queues/rx-*)
+            printf '\ninterface=%s sysfs_rx_queues=%s\n' "$name" "${#queues[@]}"
+            if command -v ethtool >/dev/null 2>&1; then
+              if ! ethtool -l "$name"; then
+                printf 'Channel information unavailable for %s\n' "$name" >&2
+              fi
+            else
+              echo 'ethtool not installed; active channels unverified' >&2
+            fi
+            for q in "${queues[@]}"; do
+              for field in rps_cpus rps_flow_cnt; do
+                printf '  %s/%s=' "${q##*/}" "$field"
+                if [[ -r "$q/$field" ]]; then cat "$q/$field"; else echo unavailable; fi
+              done
+            done
+          done
