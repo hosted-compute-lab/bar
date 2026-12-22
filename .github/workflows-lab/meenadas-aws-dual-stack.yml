@@ -1,0 +1,42 @@
+name: Meenadas AWS dual-stack check
+
+# Manual-only lab check for github/hosted-compute-resource-provider#1679.
+# The runner label selects the runner type, not the quota: match the job's
+# private IPv4 to an EC2 instance and confirm its subnet before trusting results.
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        type: string
+        required: true
+        default: ubuntu-24.04-aws-2core
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 10
+    steps:
+      - name: Addresses
+        shell: bash
+        run: |
+          date -u +%FT%TZ
+          ip -br -4 addr show scope global
+          ip -br -6 addr show scope global
+          ip -6 route show default
+
+      - name: Downloads
+        shell: bash
+        run: |
+          url=https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz
+          probe() {
+            curl -fsS --connect-timeout 5 --max-time 20 -o /dev/null \
+              -w 'http=%{http_code} local=%{local_ip} remote=%{remote_ip} bytes=%{size_download}\n' \
+              "$@" "$url"
+          }
+          result=0
+          echo 'Default';     probe    || result=1
+          echo 'Forced IPv4'; probe -4 || result=1
+          echo 'Forced IPv6'; probe -6 || result=1
+          exit "$result"
